@@ -1147,9 +1147,11 @@ def m_rpm(r):
 _PAM_UNIX_COUNT = r"""$(grep -cE '^\s*auth\s+\S+\s+pam_unix\.so' /etc/pam.d/common-auth)"""
 _PAM_UNIX_SINGLE = f'test "{_PAM_UNIX_COUNT}" -le 1'
 _PAM_UNIX_DUP = f'test "{_PAM_UNIX_COUNT}" -gt 1'
-_PAM_UNIX_DUP_MSG = ("scap2salt: /etc/pam.d/common-auth has more than one pam_unix auth line (left by an older "
-                     "run or a manual edit). Not touching it: remove the extra line (and from common-auth-pc), "
-                     "keep a single 'auth sufficient pam_unix.so sha512 try_first_pass', then re-run the highstate.")
+_PAM_UNIX_DUP_MSG = ("scap2salt: /etc/pam.d/common-auth has more than one pam_unix auth line. Not touching it. "
+                     "If it has both 'auth required pam_unix.so' and 'auth sufficient pam_unix.so' (left by "
+                     "scap2salt 1.0.14), delete the 'sufficient' line from common-auth and common-auth-pc, keep "
+                     "the 'required' one, then re-run the highstate. Never leave a 'sufficient' line without a "
+                     "'required' module after it: wrong passwords can then be accepted.")
 
 
 @mapper
@@ -1236,13 +1238,13 @@ def _pam_option_state(r, pam_file, ltype, ctrl, mod, opts, bare):
     for nm, vl in opts:
         cmds.append(
             f'if grep -qE "^[[:space:]]*{ltype}[[:space:]]+{ctrl}[[:space:]]+pam_{mod}\\.so.*\\b{nm}=" "$f"; '
-            f'then sed -ri "s|(^[[:space:]]*{ltype}[[:space:]]+{ctrl}[[:space:]]+pam_{mod}\\.so.*\\b{nm}=)[^[:space:]]*|\\1{vl}|" "$f"; '
-            f'else sed -ri "s|(^[[:space:]]*{ltype}[[:space:]]+{ctrl}[[:space:]]+pam_{mod}\\.so\\S*)|\\1 {nm}={vl}|" "$f"; fi')
+            f'then sed -ri --follow-symlinks "s|(^[[:space:]]*{ltype}[[:space:]]+{ctrl}[[:space:]]+pam_{mod}\\.so.*\\b{nm}=)[^[:space:]]*|\\1{vl}|" "$f"; '
+            f'else sed -ri --follow-symlinks "s|(^[[:space:]]*{ltype}[[:space:]]+{ctrl}[[:space:]]+pam_{mod}\\.so\\S*)|\\1 {nm}={vl}|" "$f"; fi')
         checks.append(f'grep -qE "^[[:space:]]*{ltype}[[:space:]]+{ctrl}[[:space:]]+pam_{mod}\\.so.*\\b{nm}={vl}\\b" "$f"')
     for arg in bare:
         cmds.append(
             f'grep -qE "^[[:space:]]*{ltype}[[:space:]]+{ctrl}[[:space:]]+pam_{mod}\\.so.*\\b{arg}\\b" "$f" '
-            f'|| sed -ri "s|(^[[:space:]]*{ltype}[[:space:]]+{ctrl}[[:space:]]+pam_{mod}\\.so\\S*)|\\1 {arg}|" "$f"')
+            f'|| sed -ri --follow-symlinks "s|(^[[:space:]]*{ltype}[[:space:]]+{ctrl}[[:space:]]+pam_{mod}\\.so\\S*)|\\1 {arg}|" "$f"')
         checks.append(f'grep -qE "^[[:space:]]*{ltype}[[:space:]]+{ctrl}[[:space:]]+pam_{mod}\\.so.*\\b{arg}\\b" "$f"')
     st = SaltState(
         f"pam_{mod}_{r.short}", "cmd.run",
@@ -1265,7 +1267,7 @@ def _pam_option_state(r, pam_file, ltype, ctrl, mod, opts, bare):
         # stack (e.g. pam_tally2) would make a wrong password succeed. Close the stack
         # with the standard `auth required pam_deny.so`.
         deny = r'^[[:space:]]*auth[[:space:]]+required[[:space:]]+pam_deny\.so'
-        nl = r"""sed -i -e '$a\' "$f"; """          # make sure the file ends with a newline
+        nl = r"""sed -i --follow-symlinks -e '$a\' "$f"; """          # make sure the file ends with a newline
         amend(name_suffix=f'; grep -qE "{deny}" "$f" || {{ ' + nl
                           + 'echo "auth    required        pam_deny.so" >> "$f"; }',
               unless_and=f' && grep -qE "{deny}" "$f"')
@@ -1419,8 +1421,8 @@ def m_file_hygiene(r):
         pol = vm.group(1)
         # The rule's OVAL also requires the crypto-policies-scripts package (it ships
         # update-crypto-policies), which SUSE does not install by default.
-        st = SaltState("crypto_policies_scripts_installed", "pkg.installed",
-                       [("name", "crypto-policies-scripts")], "sshd", r)
+        pkg_args = [("name", "crypto-policies-scripts")]
+        st = SaltState("crypto_policies_scripts_installed", "pkg.installed", pkg_args, "sshd", r)
         cmd = [
             ("name", f"update-crypto-policies --set {pol}"),
             ("unless", f"grep -qx '{pol}' /etc/crypto-policies/config "
@@ -1429,6 +1431,28 @@ def m_file_hygiene(r):
             ("require", ["pkg: crypto_policies_scripts_installed"])]
         st.extra_states.append(("crypto_policy_" + pol.lower().replace(":", "_").replace("-", "_"),
                                 "cmd.run", cmd))
+        if not sshd_uses_dropin():
+            # SLE 15: installing the scripts also upgrades crypto-policies, whose newer
+            # DEFAULT list an older OpenSSH 9.6p1 rejects, so sshd stops. Update OpenSSH
+            # first, and check the configuration afterwards.
+            fix = ("zypper --non-interactive install --auto-agree-with-licenses "
+                   "openssh openssh-server openssh-clients openssh-common && /usr/sbin/sshd -t "
+                   "&& if systemctl is-enabled -q sshd; then systemctl reset-failed sshd; "
+                   "systemctl start sshd; fi")
+            pkg_args.append(("require", ["cmd: openssh_current_for_crypto_policy"]))
+            st.extra_states.append((
+                "sshd_config_valid_after_crypto_policy", "cmd.run",
+                [("name", "/usr/sbin/sshd -t"),
+                 ("onlyif", "rpm -q openssh-server"),
+                 ("unless", "/usr/sbin/sshd -t"),
+                 ("require", ["cmd: crypto_policy_" + pol.lower().replace(":", "_").replace("-", "_")])]))
+            first = SaltState(
+                "openssh_current_for_crypto_policy", "cmd.run",
+                [("name", fix), ("onlyif", "rpm -q openssh-server"),
+                 ("unless", "rpm -q crypto-policies-scripts && /usr/sbin/sshd -t")], "sshd", r)
+            first.operational = True
+            first.extra_states = [(st.id, st.fun, st.args)] + st.extra_states
+            return first
         return st
     if sh == "configure_ssh_crypto_policy":
         return op("sshd_crypto_policy_unset", "sed -i '/^\\s*CRYPTO_POLICY.*$/Id' /etc/sysconfig/sshd",
@@ -1469,9 +1493,10 @@ _FAILLOCK_SINGLE = (r"""test "$(grep -cE '^\s*auth\s+\S+\s+pam_unix\.so' /etc/pa
 _FAILLOCK_DUP = (r"""test "$(grep -cE '^\s*auth\s+\S+\s+pam_unix\.so' /etc/pam.d/common-auth)" -gt 1 """
                  r"""|| test "$(grep -cE '^\s*auth\s+required\s+pam_faillock\.so\s+preauth' /etc/pam.d/common-auth)" -gt 1""")
 _FAILLOCK_DUP_MSG = ("scap2salt: /etc/pam.d/common-auth has more than one pam_unix auth line or a duplicated "
-                     "pam_faillock stack (left by an older run or a manual edit). Not touching it: restore a "
-                     "single clean stack (e.g. cp /usr/etc/pam.d/common-auth-pc or re-run pam-config), then "
-                     "re-run the highstate.")
+                     "pam_faillock stack. Not touching it. If it has both 'auth required pam_unix.so' and "
+                     "'auth sufficient pam_unix.so' (left by scap2salt 1.0.14), delete the 'sufficient' line from "
+                     "common-auth and common-auth-pc and keep the 'required' one; remove any duplicated "
+                     "pam_faillock lines; then re-run the highstate.")
 _FAILLOCK_UNLESS = (r"""a=/etc/pam.d/common-auth; grep -qE '^\s*auth\s+required\s+pam_faillock\.so\s+preauth' $a """
                     r"""&& grep -qE '^\s*auth\s+\[default=die\]\s+pam_faillock\.so\s+authfail' $a """
                     r"""&& grep -qE '^\s*auth\s+sufficient\s+pam_faillock\.so\s+authsucc' $a """
@@ -3150,7 +3175,7 @@ the pillar from the form. (The standalone `top.sls`/`pillar/` tree under
 """
 
 
-def emit_package(outdir, meta, mac, version="1.0.22", release="0"):
+def emit_package(outdir, meta, mac, version="1.0.23", release="0"):
     """Build a SUSE/MLM Salt formula RPM from the generated tree.
 
     Stages the canonical salt-formulas layout, writes a .spec + source tarball +
@@ -3494,8 +3519,8 @@ def main():
                          "formulas side by side, e.g. pci_dss_sle15 / pci_dss_sle16.")
     ap.add_argument("--package", action="store_true",
                     help="Also build an MLM Salt formula RPM under out/package/")
-    ap.add_argument("--pkg-version", default="1.0.22",
-                    help="Version for the formula RPM (default: 1.0.22)")
+    ap.add_argument("--pkg-version", default="1.0.23",
+                    help="Version for the formula RPM (default: 1.0.23)")
     args = ap.parse_args()
 
     CONFIG["target"] = args.target

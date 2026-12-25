@@ -1,6 +1,6 @@
 # PCI-DSS v4 — actions reference
 
-Generated 2026-10-21T20:52:40+00:00 from `ssg-sle15-ds.xml` (profile `xccdf_org.ssgproject.content_profile_pci-dss-4`, MAC: apparmor).
+Generated 2026-12-25T14:37:43+00:00 from `ssg-sle15-ds.xml` (profile `xccdf_org.ssgproject.content_profile_pci-dss-4`, MAC: apparmor).
 
 Every rule this formula enforces, with its PCI-DSS reference and the concrete action. Sections match the toggles in the MLM Formulas form; the **accounts** category is opt-in (default off).
 
@@ -148,7 +148,7 @@ Every rule this formula enforces, with its PCI-DSS reference and the concrete ac
 
 | Rule | Sev | PCI-DSS | Action |
 |---|---|---|---|
-| `configure_crypto_policy`<br><sub>Configure System Cryptography Policy</sub> | high | 2.2.7, 2.2 | install package `crypto-policies-scripts` |
+| `configure_crypto_policy`<br><sub>Configure System Cryptography Policy</sub> | high | 2.2.7, 2.2 | operational cmd: `zypper --non-interactive install --auto-agree-with-licenses openssh openssh-server open…` |
 | `configure_ssh_crypto_policy`<br><sub>Configure SSH to use System Crypto Policy</sub> | medium | Req-2.2, 2.2.7, 2.2 | operational cmd: `sed -i '/^\s*CRYPTO_POLICY.*$/Id' /etc/sysconfig/sshd` |
 | `sshd_disable_empty_passwords`<br><sub>Disable SSH Access via Empty Passwords</sub> | high | Req-2.2.4, 2.2.6, 2.2 | line in `/etc/ssh/sshd_config`: `PermitEmptyPasswords no` |
 | `sshd_disable_rhosts`<br><sub>Disable SSH Support for .rhosts Files</sub> | medium | 2.2.6, 2.2 | line in `/etc/ssh/sshd_config`: `IgnoreRhosts yes` |

@@ -1,6 +1,6 @@
 # Not-applicable rules (selinux target)
 
-Generated 2026-10-21T20:52:41+00:00.
+Generated 2026-12-25T14:37:44+00:00.
 
 1 selected rule(s) are not applicable to this target's MAC framework (selinux). Where the control intent still matters (enforce a MAC), it is covered by `mac.sls` / `MAC_EQUIVALENCE.md`.
 

@@ -101,7 +101,7 @@ Coverage by category:
 
 ### Measured results on lab hosts
 
-`oscap xccdf eval` with the `pci-dss-4` profile, using the same CaC v0.1.82 datastream the states were generated from, after a clean highstate of the current formula (1.0.22) on lab VMs (Oct 2026):
+`oscap xccdf eval` with the `pci-dss-4` profile, using the same CaC v0.1.82 datastream the states were generated from, after a clean highstate of formula 1.0.22 on lab VMs (Oct 2026):
 
 | Host | Pass | Fail | Pass rate (pass / pass+fail) | Remaining failures |
 |---|---|---|---|---|
@@ -241,6 +241,18 @@ green; a note is logged to syslog (`scap2salt`). Rebooting clears both markers.
 Before applying the formula to a system you may want to return to stock, **take a VM snapshot or backup first** (for example a Harvester VM snapshot), or plan to reinstall. On a lab system, a reinstall plus re-bootstrap is the only way to get a truly stock box.
 
 *Possible future work:* a first-run `undo_snapshot` state that records every touched file (`cp -a`), mode/owner, service and package state under `/var/lib/scap2salt/undo/`, plus a revert script. The generator already knows each state's target, so it would need a per-mapper manifest of touched paths.
+
+## Upgrading
+
+**SLE 15: OpenSSH is updated first.** Installing `crypto-policies-scripts` also upgrades `crypto-policies`, and an older OpenSSH 9.6p1 rejects the newer key exchange list, so `sshd` stops (seen with formula 1.0.22). From 1.0.23 the formula updates the OpenSSH packages before installing it, and updating repairs a host that is already affected.
+
+**From 1.0.14:** that version added a second `auth sufficient pam_unix.so` line to `common-auth`, and the highstate refuses to edit such a file. On SLE 15 and SLE 16, delete the added line and keep the `required` one, with a root session open:
+
+```bash
+sudo sed -i --follow-symlinks '/^auth[[:space:]]\+sufficient[[:space:]]\+pam_unix\.so\([[:space:]]\+sha512\)\?[[:space:]]*$/d' /etc/pam.d/common-auth /etc/pam.d/common-auth-pc
+```
+
+Then re-run the highstate. Older releases also replaced the `common-auth` symlink with a regular file, so `pam-config` changes to `common-auth-pc` no longer take effect on those hosts until the link is restored.
 
 ## Usage
 
